@@ -30,21 +30,14 @@ const EVENTS = [
 ];
 
 /* Bulb positions measured from the banner (1774×887 image space) */
-const BULBS = [
-  [919, 584], [856, 532], [856, 584], [920, 532], [856, 685], [856, 483], [919, 685], [499, 298],
-  [793, 698], [856, 731], [919, 483], [920, 731], [920, 633], [983, 699], [856, 633], [555, 322],
-  [444, 271], [1169, 352], [1219, 326], [1276, 298], [1616, 315], [1446, 215], [1065, 404], [160, 315],
-  [332, 215], [388, 244], [1116, 377], [183, 397], [608, 349], [1391, 244], [662, 376], [718, 404],
-  [1593, 398], [1332, 271], [160, 362], [1616, 362], [1016, 429], [1035, 678], [745, 678], [767, 430],
-  [160, 217], [1495, 447], [234, 424], [282, 447], [1616, 217], [1542, 425], [1078, 658], [701, 658],
-  [1614, 271], [160, 271],
-];
+const BULBS = [[919, 584], [856, 532], [856, 584], [920, 532], [856, 685], [856, 483], [919, 685], [499, 298], [793, 698], [856, 731], [919, 483], [920, 731], [920, 633], [983, 699], [856, 633], [555, 322], [444, 271], [1169, 352], [1219, 326], [1276, 298], [1616, 315], [1446, 215], [1065, 404], [160, 315], [332, 215], [388, 244], [1116, 377], [183, 397], [608, 349], [1391, 244], [662, 376], [718, 404], [1593, 398], [1332, 271], [160, 362], [1616, 362], [1016, 429], [1035, 678], [745, 678], [767, 430], [160, 217], [1495, 447], [234, 424], [282, 447], [1616, 217], [1542, 425], [1078, 658], [701, 658], [1614, 271], [160, 271]];
 
 /* ============ API client ============ */
 class ApiError extends Error {
-  constructor(msg, status, extra = {}) {
+  constructor(msg, status, retryAfterSec, extra = {}) {
     super(msg);
     this.status = status;
+    this.retryAfterSec = retryAfterSec;
     this.alreadySignedUp = Boolean(extra.alreadySignedUp);
     this.signups = Number.isFinite(Number(extra.signups)) ? Number(extra.signups) : undefined;
   }
@@ -71,7 +64,7 @@ async function postJson(path, body) {
       : res.status >= 500
       ? "Server error. Please try again shortly."
       : "Something looks wrong with your details.";
-  throw new ApiError(data.error || fallback, res.status, data);
+  throw new ApiError(data.error || fallback, res.status, data.retryAfterSec, data);
 }
 
 async function getJson(path) {
@@ -87,17 +80,17 @@ async function getJson(path) {
   }
   const data = await res.json().catch(() => ({}));
   if (res.ok) return data;
-  throw new ApiError(data.error || `Failed to load ${path}`, res.status, data);
+  throw new ApiError(data.error || `Failed to load ${path}`, res.status, undefined, data);
 }
 
-const directSignup = ({ name, email, eventId, eventTitle, allowNotifications }) =>
+const signupDirect = (name, email, allowNotifications, eventId, metadata) =>
   postJson("/api/signup", {
     name,
     email,
-    eventId,
     allowNotifications,
+    eventId,
     browserLocation: Intl.DateTimeFormat().resolvedOptions().timeZone,
-    metadata: { eventTitle },
+    metadata,
   });
 
 const fetchAllEvents = () => getJson("/api/fetch/events");
@@ -262,7 +255,7 @@ function CallPopup({ onClose }) {
   );
 }
 
-/* ============ Event modal: details → direct signup → done ============ */
+/* ============ Event modal: details → signup → done ============ */
 function EventModal({ ev, onClose, onRegistered, onEventSync }) {
   const [step, setStep] = useState("details");
   const [form, setForm] = useState({ name: "", email: "", notify: true });
@@ -360,12 +353,9 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
     }
 
     try {
-      const r = await directSignup({
-        name,
-        email,
+      const r = await signupDirect(name, email, form.notify, ev.id, {
         eventId: ev.id,
         eventTitle: ev.title,
-        allowNotifications: form.notify,
       });
 
       if (r.alreadySignedUp) {
@@ -519,7 +509,7 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
               )}
               <div className="acts">
                 <button className="btn solid" type="submit" disabled={busy || isBlockedDuplicate}>
-                  {busy ? "Signing up…" : isBlockedDuplicate ? "Already Signed Up" : "Complete Sign Up"}
+                  {busy ? "Signing up…" : isBlockedDuplicate ? "Already Signed Up" : "Sign up"}
                 </button>
                 <button
                   className="btn"
