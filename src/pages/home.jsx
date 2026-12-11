@@ -10,21 +10,22 @@ const CONTACT_PHONE_TEL = "+14374211721";
 const CONTACT_ADDRESS = "2563 Whittaker Dr, Burlington ON L7P 4R1, Canada";
 const LOCATION_INITIAL = "Burlington, ON";
 const STAMP_LABEL = "8X8";
-const MARKETING_LINE = "$8 per plate · 8 crisp pani puris with 8x8 signature flavours.";
+const HANGING_TAG_TEXT = "FIRST IN BURLINGTON";
+const FEAST_LINE = "$8 per plate · 8 crisp pani puris with 8x8 signature flavours.";
 
 /* Fallback seed event — overridden once GET /api/fetch/events responds */
 const EVENTS = [
   {
     id: "ev-golgappa-001",
-    title: "Gol Gappa Treat",
+    title: "Gol Gappa Feast",
     start: "2026-12-15T15:00:00-05:00",
     durationMin: 180,
     venue: CONTACT_ADDRESS,
     locationShort: LOCATION_INITIAL,
     tag: "Street Treat",
     stamp: STAMP_LABEL,
-    summary: MARKETING_LINE,
-    details: MARKETING_LINE,
+    summary: FEAST_LINE,
+    details: FEAST_LINE,
     signups: 0,
   },
 ];
@@ -109,6 +110,12 @@ const isPast = (e) =>
 const fmt = (e, o) => new Date(e.start).toLocaleString(undefined, o);
 const emailOk = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(v);
 
+function formatEventTitle(rawTitle) {
+  const t = String(rawTitle || "").trim();
+  if (!t || /^gol\s*gappa\s*treat$/i.test(t)) return "Gol Gappa Feast";
+  return t;
+}
+
 function getShortPlace(e) {
   if (e.locationShort) return e.locationShort;
   const raw = String(e.venue || LOCATION_INITIAL).trim();
@@ -122,7 +129,67 @@ function getShortPlace(e) {
 }
 
 function getFullAddress(e) {
-  return String(e.venue || CONTACT_ADDRESS).trim();
+  const v = String(e.venue || "").trim();
+  return v || CONTACT_ADDRESS;
+}
+
+function getModalFeastLine(e) {
+  const raw = String(e.details || e.summary || "").trim();
+  if (raw && !/8\$\s*ki\s*plate/i.test(raw)) return raw;
+  return FEAST_LINE;
+}
+
+function buildReminderPayload(e) {
+  const titleLabel = formatEventTitle(e.title);
+  const whenStr = fmt(e, { dateStyle: "full", timeStyle: "short" });
+  const address = getFullAddress(e);
+  const feastInfo = getModalFeastLine(e);
+  const title = `${titleLabel} · ${whenStr}`;
+  const notes = [`Event: ${titleLabel}`, `When: ${whenStr}`, `Address: ${address}`, feastInfo]
+    .filter(Boolean)
+    .join("\n");
+
+  const startDate = new Date(e.start);
+  const validStart = Number.isNaN(startDate.getTime()) ? new Date() : startDate;
+  const endDate = new Date(validStart.getTime() + (Number(e.durationMin) || 180) * 6e4);
+
+  return { title, notes, address, startDate: validStart, endDate };
+}
+
+function downloadIcsReminder(e, { title, notes, address, startDate, endDate }) {
+  const fmtUtc = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const esc = (s) =>
+    String(s || "")
+      .replace(/\\/g, "\\\\")
+      .replace(/\n/g, "\\n")
+      .replace(/,/g, "\\,")
+      .replace(/;/g, "\\;");
+
+  const ics = [
+    "BEGIN:VCALENDAR",
+    "VERSION:2.0",
+    "PRODID:-//Garage Kitchen//Events//EN",
+    "BEGIN:VEVENT",
+    `UID:${e.id || "gk-event"}-${fmtUtc(startDate)}@garagekitchen`,
+    `DTSTAMP:${fmtUtc(new Date())}`,
+    `DTSTART:${fmtUtc(startDate)}`,
+    `DTEND:${fmtUtc(endDate)}`,
+    `SUMMARY:${esc(title)}`,
+    `LOCATION:${esc(address)}`,
+    `DESCRIPTION:${esc(notes)}`,
+    "END:VEVENT",
+    "END:VCALENDAR",
+  ].join("\r\n");
+
+  const blob = new Blob([ics], { type: "text/calendar;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${formatEventTitle(e.title).toLowerCase().replace(/[^a-z0-9]+/g, "-")}.ics`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
 
 function openDirectionsApp(provider, e) {
@@ -141,12 +208,11 @@ function openDirectionsApp(provider, e) {
 }
 
 function openReminderApp(e) {
-  const whenStr = fmt(e, { dateStyle: "medium", timeStyle: "short" });
-  const title = `${e.title} (${whenStr})`;
-  const notes = `${MARKETING_LINE} · ${getFullAddress(e)}`;
-  const isApple = /iphone|ipad|ipod|macintosh/i.test(navigator.userAgent);
+  const payload = buildReminderPayload(e);
+  const { title, notes, address, startDate, endDate } = payload;
+  const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent);
 
-  if (isApple) {
+  if (isAppleMobile) {
     const reminderUrl = `x-apple-reminderkit://REMCDReminder?title=${encodeURIComponent(
       title
     )}&notes=${encodeURIComponent(notes)}`;
@@ -154,17 +220,29 @@ function openReminderApp(e) {
     return;
   }
 
-  const s = new Date(e.start);
-  const en = new Date(s.getTime() + (Number(e.durationMin) || 120) * 6e4);
-  const z = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, "");
+  const fmtUtc = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, "");
   const gCal = new URLSearchParams({
     action: "TEMPLATE",
     text: title,
-    dates: `${z(s)}/${z(en)}`,
+    dates: `${fmtUtc(startDate)}/${fmtUtc(endDate)}`,
     details: notes,
-    location: getFullAddress(e),
+    location: address,
   });
   window.open("https://calendar.google.com/calendar/render?" + gCal, "_blank", "noopener");
+  downloadIcsReminder(e, payload);
+}
+
+/* ============ Marquee Plate Component ============ */
+function HangingTag({ text = HANGING_TAG_TEXT }) {
+  return (
+    <span className="plate" aria-label={text}>
+      <span className="plate-lights a" aria-hidden="true" />
+      <span className="plate-lights b" aria-hidden="true" />
+      <span className="plate-star" aria-hidden="true">★</span>
+      <span className="plate-text">{text}</span>
+      <span className="plate-star" aria-hidden="true">★</span>
+    </span>
+  );
 }
 
 /* ============ Marquee bulbs (Diwali on/off + color loop) ============ */
@@ -255,7 +333,7 @@ function CallPopup({ onClose }) {
   );
 }
 
-/* ============ Event modal: details → signup → done ============ */
+/* ============ Event modal: details → signup → done (no OTP) ============ */
 function EventModal({ ev, onClose, onRegistered, onEventSync }) {
   const [step, setStep] = useState("details");
   const [form, setForm] = useState({ name: "", email: "", notify: true });
@@ -264,14 +342,13 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
   const [busy, setBusy] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [showDirPicker, setShowDirPicker] = useState(false);
-  const [alreadySignedUpEmail, setAlreadySignedUpEmail] = useState("");
+  const [reminderSavedNote, setReminderSavedNote] = useState("");
   const [result, setResult] = useState(null);
 
   const past = isPast(ev);
+  const displayTitle = formatEventTitle(ev.title);
   const fullAddress = getFullAddress(ev);
-  const isBlockedDuplicate =
-    Boolean(alreadySignedUpEmail) &&
-    form.email.trim().toLowerCase() === alreadySignedUpEmail;
+  const feastDetailsText = getModalFeastLine(ev);
 
   useEffect(() => {
     let active = true;
@@ -316,23 +393,6 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
     };
   }, [onClose]);
 
-  async function checkDuplicateEmail(email) {
-    try {
-      const status = await fetchEventSignups(ev.id, email);
-      if (status && Number.isFinite(Number(status.signups))) {
-        onEventSync(ev.id, { signups: Number(status.signups) });
-      }
-      if (status?.alreadySignedUp) {
-        setAlreadySignedUpEmail(email);
-        setAlert("You have already signed up for this event.");
-        return true;
-      }
-    } catch {
-      // Ignore pre-check error and let backend enforce on submit
-    }
-    return false;
-  }
-
   async function submitSignup(e) {
     e.preventDefault();
     const name = form.name.trim();
@@ -345,34 +405,23 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
     if (Object.keys(er).length) return;
     setForm((f) => ({ ...f, name, email }));
     setBusy(true);
-
-    const isDup = await checkDuplicateEmail(email);
-    if (isDup) {
-      setBusy(false);
-      return;
-    }
-
     try {
       const r = await signupDirect(name, email, form.notify, ev.id, {
         eventId: ev.id,
-        eventTitle: ev.title,
+        eventTitle: displayTitle,
       });
-
       if (r.alreadySignedUp) {
-        setAlreadySignedUpEmail(email);
         if (Number.isFinite(Number(r.signups))) {
           onEventSync(ev.id, { signups: Number(r.signups) });
         }
         setAlert(r.error || r.message || "You have already signed up for this event.");
       } else {
-        setAlreadySignedUpEmail(email);
         setResult(r);
         onRegistered(ev.id, Number.isFinite(Number(r.signups)) ? Number(r.signups) : undefined);
         setStep("done");
       }
     } catch (x) {
       if (x.alreadySignedUp || x.status === 409) {
-        setAlreadySignedUpEmail(email);
         if (Number.isFinite(x.signups)) {
           onEventSync(ev.id, { signups: x.signups });
         }
@@ -383,6 +432,11 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
     }
     setBusy(false);
   }
+
+  const handleAddReminder = () => {
+    openReminderApp({ ...ev, title: displayTitle, details: feastDetailsText });
+    setReminderSavedNote("Reminder details included (date, time, address & event info).");
+  };
 
   return (
     <div className="ov" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -396,7 +450,7 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
               </p>
               <span className="stamp">{ev.stamp || STAMP_LABEL}</span>
             </div>
-            <h2 id="mt">{ev.title}</h2>
+            <h2 id="mt">{displayTitle}</h2>
           </div>
           <button className="x" onClick={onClose} aria-label="Close">
             ×
@@ -413,17 +467,19 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
                 <dt>Signups</dt>
                 <dd>{loadingDetails ? `${ev.signups} so far (syncing…)` : `${ev.signups} so far`}</dd>
               </dl>
-              <p style={{ opacity: 0.92 }}>{MARKETING_LINE}</p>
+              <p className="lead-copy" style={{ whiteSpace: "pre-line" }}>
+                {feastDetailsText}
+              </p>
 
               <div className="acts">
                 {past ? (
                   <p style={{ opacity: 0.7 }}>This event is done. Watch this space for the next one.</p>
                 ) : (
                   <>
-                    <button className="btn solid" onClick={() => setStep("signup")}>
+                    <button className="btn solid" type="button" onClick={() => setStep("signup")}>
                       Sign up
                     </button>
-                    <button className="btn" type="button" onClick={() => openReminderApp(ev)}>
+                    <button className="btn" type="button" onClick={handleAddReminder}>
                       Add reminder
                     </button>
                     <button
@@ -436,6 +492,8 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
                   </>
                 )}
               </div>
+
+              {reminderSavedNote && <p className="info">{reminderSavedNote}</p>}
 
               {showDirPicker && (
                 <div className="dir-box" role="region" aria-label="Choose maps app">
@@ -458,7 +516,7 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
               )}
 
               <div className="acts">
-                <button className="btn quiet" onClick={onClose}>
+                <button className="btn quiet" type="button" onClick={onClose}>
                   Close
                 </button>
               </div>
@@ -484,14 +542,7 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
                 type="email"
                 autoComplete="email"
                 value={form.email}
-                onChange={(e) => {
-                  const nextEmail = e.target.value;
-                  setForm({ ...form, email: nextEmail });
-                  if (alert) setAlert("");
-                  if (alreadySignedUpEmail && nextEmail.trim().toLowerCase() !== alreadySignedUpEmail) {
-                    setAlreadySignedUpEmail("");
-                  }
-                }}
+                onChange={(e) => setForm({ ...form, email: e.target.value })}
               />
               <p className="fe">{errs.email}</p>
               <label className="chk">
@@ -508,8 +559,8 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
                 </div>
               )}
               <div className="acts">
-                <button className="btn solid" type="submit" disabled={busy || isBlockedDuplicate}>
-                  {busy ? "Signing up…" : isBlockedDuplicate ? "Already Signed Up" : "Sign up"}
+                <button className="btn solid" type="submit" disabled={busy}>
+                  {busy ? "Signing up…" : "Sign up"}
                 </button>
                 <button
                   className="btn"
@@ -532,17 +583,30 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
               </div>
               <h3>{result.message || "You're in!"}</h3>
               <div className="kv">
-                <b>Event</b> {ev.title}
+                <b>Event</b> {displayTitle}
+                <br />
+                <b>User ID</b> {String(result.userId ?? "—")}
                 <br />
                 <b>Notifications</b> {(result.allowNotifications ?? form.notify) ? "On" : "Off"}
               </div>
               <div className="acts">
-                <button className="btn solid" type="button" onClick={() => openReminderApp(ev)}>
+                <button className="btn solid" type="button" onClick={handleAddReminder}>
                   Add reminder
+                </button>
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => {
+                    setForm({ name: "", email: "", notify: true });
+                    setResult(null);
+                    setStep("signup");
+                  }}
+                >
+                  Register another
                 </button>
               </div>
               <div className="acts">
-                <button className="btn quiet" onClick={onClose}>
+                <button className="btn quiet" type="button" onClick={onClose}>
                   Close
                 </button>
               </div>
@@ -557,18 +621,20 @@ function EventModal({ ev, onClose, onRegistered, onEventSync }) {
 /* ============ Event row ============ */
 function EventRow({ ev, onOpen }) {
   const past = isPast(ev),
-    d = new Date(ev.start);
+    d = new Date(ev.start),
+    displayTitle = formatEventTitle(ev.title);
   return (
     <article className={"ev" + (past ? " done" : "")}>
+      <HangingTag text={HANGING_TAG_TEXT} />
       <div className="date">
         <b>{d.getDate()}</b>
         <span>{d.toLocaleString(undefined, { month: "short" })}</span>
       </div>
       <div>
         <h3>
-          {ev.title}{" "}
+          {displayTitle}{" "}
           <span className="stamp">{ev.stamp || STAMP_LABEL}</span>{" "}
-          <button className="det" onClick={() => onOpen(ev.id)} aria-label={`Details for ${ev.title}`}>
+          <button className="det" onClick={() => onOpen(ev.id)} aria-label={`Details for ${displayTitle}`}>
             Details
           </button>{" "}
           <span className={"chip" + (past ? " done" : "")}>{past ? "Done" : "Upcoming"}</span>
@@ -714,7 +780,7 @@ export default function Home() {
           <h2>Events</h2>
           <div className="rule" />
           <p style={{ opacity: 0.78, maxWidth: "56ch" }}>
-            Tap <b>Details</b> on any event to check the address, sign up, set a reminder, or get directions.
+            Fresh street drops, bold flavours. Tap <b>Details</b> to check the address, sign up, set a reminder, or get directions.
           </p>
           {fetchError && (
             <p className="info" style={{ textAlign: "left", marginTop: ".6rem" }}>
@@ -775,106 +841,172 @@ const CSS = `
 @property --c{syntax:"<color>";inherits:true;initial-value:#ffb52e}
 .gk{--char:#14110f;--char2:#1d1815;--maroon:#7a1a14;--gold:#d9a21b;--cream:#f3e6c8;--teal:#0f4a4a;--burnt:#c4601d;--line:rgba(217,162,27,.28);--r:4px;
   --display:"Rozha One",Georgia,serif;--body:"DM Sans",system-ui,sans-serif;
-  min-height:100vh;background:var(--char);color:var(--cream);font-family:var(--body);line-height:1.55;overflow-x:clip}
-.gk *,.gk *::before,.gk *::after{box-sizing:border-box}
+  min-height:100vh;background:var(--char);color:var(--cream);font:400 1rem/1.6 var(--body);scroll-behavior:smooth;
+  background-image:radial-gradient(rgba(243,230,200,.035) 1px,transparent 1px);background-size:3px 3px}
+html{scroll-behavior:smooth}
+.gk *{box-sizing:border-box;margin:0}
 .gk a{color:inherit}
-.gk .wrap{max-width:980px;margin:0 auto;padding:0 1.5rem}
-.gk .eyebrow{font-size:.75rem;letter-spacing:.2em;text-transform:uppercase;color:var(--burnt);font-weight:700;margin:0 0 .5rem}
+.gk :focus-visible{outline:2px solid var(--gold);outline-offset:3px}
+.gk .wrap{width:100%;padding-inline:clamp(16px,3vw,40px);margin-inline:auto}
+.gk .brand{font:1.25rem var(--display);letter-spacing:.06em;text-decoration:none;color:var(--gold)}
+.gk .btn{display:inline-block;border:1px solid var(--gold);background:none;color:var(--cream);font:700 .78rem var(--body);letter-spacing:.14em;text-transform:uppercase;
+  padding:.78rem 1.2rem;border-radius:var(--r);cursor:pointer;text-decoration:none;text-align:center;transition:transform .2s,background .2s,color .2s}
+.gk .btn:hover{transform:translateY(-2px)}
+.gk .btn.solid{background:var(--gold);color:var(--char)}.gk .btn.solid:hover{background:var(--cream)}
+.gk .btn.quiet{border-color:var(--line)}.gk .btn.small{padding:.48rem .95rem;font-size:.72rem}
+.gk .btn:disabled{opacity:.45;cursor:not-allowed;transform:none}
+
+.gk .stamp{display:inline-flex;align-items:center;justify-content:center;
+  padding:.14rem .52rem;border:1.5px dashed var(--gold);border-radius:3px;
+  background:rgba(217,162,27,.12);color:var(--gold);
+  font:700 .7rem/1.1 var(--body);letter-spacing:.18em;text-transform:uppercase;
+  transform:rotate(-3deg);box-shadow:inset 0 0 0 1px rgba(243,230,200,.14)}
+
+/* Marquee plate: "FIRST IN BURLINGTON" */
+.gk .plate{position:absolute;top:-17px;right:clamp(18px,4vw,54px);z-index:3;
+  display:inline-flex;align-items:center;gap:.65rem;
+  padding:.54rem 1.22rem .56rem;border-radius:6px;pointer-events:none;
+  background:linear-gradient(160deg,#8a1f17,#4a0f0c);
+  border:1.5px solid var(--gold);
+  box-shadow:0 9px 24px rgba(0,0,0,.68),0 0 22px rgba(217,162,27,.28),inset 0 0 0 1px rgba(243,230,200,.18);
+  overflow:visible}
+.gk .plate-star{color:var(--gold);font-size:.76rem;line-height:1;text-shadow:0 0 9px var(--gold)}
+.gk .plate-text{font:700 .76rem/1 var(--body);letter-spacing:.22em;text-transform:uppercase;white-space:nowrap;
+  background:linear-gradient(100deg,var(--gold) 0 40%,#fff6d6 50%,var(--gold) 60% 100%);
+  background-size:250% 100%;-webkit-background-clip:text;background-clip:text;
+  -webkit-text-fill-color:transparent;color:transparent;animation:gkShine 3.2s linear infinite}
+/* chasing bulbs around the plate */
+.gk .plate-lights{position:absolute;inset:-7px;border-radius:10px;border:3px dotted var(--gold);pointer-events:none}
+.gk .plate-lights.a{animation:gkChase 1s steps(1,end) infinite}
+.gk .plate-lights.b{border-color:var(--cream);clip-path:inset(0);animation:gkChaseB 1s steps(1,end) infinite reverse;opacity:.0}
+@keyframes gkChase{0%{opacity:1}50%{opacity:.25}100%{opacity:1}}
+@keyframes gkChaseB{0%{opacity:.0}50%{opacity:.9}100%{opacity:0}}
+@keyframes gkShine{from{background-position:150% 0}to{background-position:-100% 0}}
+
+.gk .badge-line{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin-bottom:.25rem}
+.gk .lead-copy{font-size:1.02rem;font-weight:500;color:var(--cream)}
+.gk .dir-box{display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-top:.85rem;padding:.75rem .9rem;
+  background:var(--char2);border:1px solid var(--line);border-radius:var(--r)}
+.gk .dir-label{font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:var(--gold);font-weight:700}
+
+.gk .float-left-events{position:fixed;left:clamp(16px,3vw,40px);bottom:clamp(84px,11vh,118px);z-index:35;
+  display:inline-flex;align-items:center;gap:.45rem;
+  background:none;border:0;padding:0;color:var(--gold);
+  font:400 clamp(1.35rem,2.4vw,1.85rem)/1 var(--display);letter-spacing:.04em;
+  cursor:pointer;text-shadow:0 4px 18px rgba(0,0,0,.85);
+  transition:opacity .28s ease,transform .28s ease,color .2s}
+.gk .float-left-events .chev{font:700 .95rem var(--body);opacity:.85;transition:transform .25s}
+.gk .float-left-events:hover{color:var(--cream);transform:translateY(-2px)}
+.gk .float-left-events:hover .chev{transform:translateY(3px)}
+.gk .float-left-events.hide{opacity:0;transform:translateY(10px);pointer-events:none}
+
+.gk .float-right-call{position:fixed;right:clamp(16px,3vw,40px);bottom:clamp(80px,10.5vh,114px);z-index:35;
+  width:50px;height:50px;border-radius:50%;display:grid;place-items:center;
+  background:linear-gradient(135deg,var(--maroon),#4a0f0c);border:1.5px solid var(--gold);color:var(--cream);
+  cursor:pointer;backdrop-filter:blur(6px);box-shadow:0 12px 30px rgba(0,0,0,.6);
+  transition:transform .2s,background .2s,color .2s}
+.gk .float-right-call:hover{transform:scale(1.07);background:var(--gold);color:var(--char)}
+
+.gk .hero{position:relative;text-align:center;padding:0;overflow:hidden}
+.gk .hero::before{content:"";position:absolute;inset:0;background:radial-gradient(60% 55% at 50% 38%,rgba(196,96,29,.22),transparent 70%);animation:gkbreathe 7s ease-in-out infinite}
+@keyframes gkbreathe{50%{opacity:.55}}
+.gk .stage{position:relative;width:100%;max-width:100%;margin:0 auto;container-type:inline-size;aspect-ratio:1774/887}
+.gk .stage img{position:absolute;inset:0;width:100%;height:100%;display:block;object-fit:fill}
+.gk .bulb{position:absolute;width:1.08cqw;height:1.08cqw;font-size:1cqw;translate:-50% -50%;border-radius:50%;mix-blend-mode:screen;pointer-events:none;
+  --c:#ffc83d;
+  background:radial-gradient(circle at 38% 32%,#fff 0 16%,var(--c) 45%,color-mix(in srgb,var(--c) 45%,#000) 100%);
+  box-shadow:0 0 .55em var(--c),0 0 1.5em .15em color-mix(in srgb,var(--c) 65%,transparent);
+  animation:gkColorA var(--d,2.8s) steps(1,end) infinite var(--dl,0s),gkBlink var(--d,2.8s) ease-in-out infinite var(--dl,0s)}
+.gk .bulb.b{animation-name:gkColorB,gkBlink}
+.gk .bulb.c{animation-name:gkColorC,gkBlink}
+.gk .bulb.s2{--dl:-0.55s}
+.gk .bulb.s3{--dl:-1.1s}
+.gk .bulb.s4{--dl:-1.65s}
+.gk .bulb.s5{--dl:-2.2s}
+@keyframes gkBlink{
+  0%,14%{opacity:1;scale:1.22;filter:brightness(1.25)}
+  28%,48%{opacity:.12;scale:.76;filter:brightness(.35);box-shadow:none}
+  62%,84%{opacity:1;scale:1.18;filter:brightness(1.15)}
+  92%,100%{opacity:.16;scale:.8;filter:brightness(.4);box-shadow:none}
+}
+@keyframes gkColorA{0%,24%{--c:#ffc83d}25%,49%{--c:#ff3b2a}50%,74%{--c:#2ee06b}75%,100%{--c:#3d8bff}}
+@keyframes gkColorB{0%,24%{--c:#ff3b2a}25%,49%{--c:#3d8bff}50%,74%{--c:#ffc83d}75%,100%{--c:#ff8c1a}}
+@keyframes gkColorC{0%,24%{--c:#2ee06b}25%,49%{--c:#ffc83d}50%,74%{--c:#ff3b2a}75%,100%{--c:#3d8bff}}
+
+.gk section{padding:clamp(2rem,5vw,4rem) 0 clamp(3rem,7vw,5.5rem)}
+.gk .eyebrow{font-size:.75rem;letter-spacing:.3em;text-transform:uppercase;color:var(--burnt);font-weight:700}
 .gk .eyebrow.gold{color:var(--gold)}
-.gk h2{font-family:var(--display);font-weight:400;font-size:clamp(2.2rem,5vw,3.4rem);line-height:1;letter-spacing:.01em;margin:0}
-.gk .rule{width:56px;height:3px;background:var(--gold);margin:1.1rem 0 1.6rem}
+.gk h2{font:400 clamp(2rem,5vw,3.2rem)/1.1 var(--display);margin:.4rem 0 .6rem}
+.gk .rule{height:10px;margin:1.2rem 0 2rem;background:repeating-linear-gradient(135deg,var(--gold) 0 2px,transparent 2px 9px);opacity:.5}
+.gk .group{font:400 .8rem var(--body);letter-spacing:.22em;text-transform:uppercase;color:var(--gold);margin:2.2rem 0 .8rem;display:flex;align-items:center;gap:.8rem}
+.gk .group::after{content:"";flex:1;height:1px;background:var(--line)}
+.gk .ev{position:relative;display:grid;grid-template-columns:76px 1fr auto;gap:1.2rem;align-items:center;padding:1.1rem 1.2rem;margin-bottom:.7rem;animation:gkin .6s both;
+  background:var(--char2);border:1px solid var(--line);border-left:4px solid var(--gold);border-radius:var(--r);transition:transform .25s,border-color .25s,background .25s}
+@keyframes gkin{from{opacity:0;transform:translateY(14px)}}
+.gk .ev:hover{transform:translateX(4px);border-color:var(--burnt);background:#231d19}
+.gk .ev.done{border-left-color:#5a504a;opacity:.72}
+.gk .date{text-align:center;line-height:1;border:1px solid var(--line);padding:.55rem 0;border-radius:var(--r)}
+.gk .date b{display:block;font:400 2rem var(--display);color:var(--gold)}.gk .date span{font-size:.7rem;letter-spacing:.2em;text-transform:uppercase}
+.gk .ev h3{font:400 1.35rem/1.25 var(--display);display:flex;flex-wrap:wrap;align-items:center;gap:.7rem}
+.gk .chip{font:700 .65rem var(--body);letter-spacing:.18em;text-transform:uppercase;padding:.25rem .6rem;border-radius:99px;background:var(--teal);color:var(--cream)}
+.gk .chip.done{background:#3a332f;color:#b9ab94}
+.gk .meta{font-size:.85rem;opacity:.72;margin-top:.25rem}
+.gk .det{font:700 .7rem var(--body);letter-spacing:.14em;text-transform:uppercase;background:none;border:1px solid var(--gold);color:var(--gold);padding:.3rem .75rem;border-radius:99px;cursor:pointer;transition:.2s}
+.gk .det:hover{background:var(--gold);color:var(--char)}
+.gk .count{text-align:right;line-height:1.1}.gk .count b{font:400 1.8rem var(--display);display:block}.gk .count span{font-size:.7rem;letter-spacing:.16em;text-transform:uppercase;opacity:.65}
 
-.gk .hero{padding:0;background:var(--char)}
-.gk .stage{position:relative;width:100%;margin:0 auto;overflow:hidden;background:#090807;aspect-ratio:1774/887}
-.gk .stage img{display:block;width:100%;height:100%;object-fit:fill;user-select:none;-webkit-user-drag:none}
-.gk .bulb{position:absolute;width:1.45%;aspect-ratio:1;border-radius:50%;transform:translate(-50%,-50%);
-  pointer-events:none;mix-blend-mode:screen;--c:#ffb52e;
-  background:radial-gradient(circle,#fff 0%,#fff4c2 28%,var(--c) 62%,transparent 78%);
-  box-shadow:0 0 6px 1px var(--c),0 0 14px 4px var(--c);
-  animation:gk-chase var(--d,2.8s) ease-in-out var(--dl,0s) infinite}
-.gk .bulb.b{--c:#ff5a2a}.gk .bulb.c{--c:#38f2b8}
-.gk .bulb.s2{animation-delay:calc(var(--dl,0s) - .5s)}.gk .bulb.s3{animation-delay:calc(var(--dl,0s) - 1s)}
-.gk .bulb.s4{animation-delay:calc(var(--dl,0s) - 1.5s)}.gk .bulb.s5{animation-delay:calc(var(--dl,0s) - 2s)}
-@keyframes gk-chase{
-  0%,100%{opacity:1;transform:translate(-50%,-50%) scale(1.06)}
-  18%{opacity:.08;transform:translate(-50%,-50%) scale(.75)}
-  34%{opacity:.95;transform:translate(-50%,-50%) scale(1.05);--c:#ffb52e}
-  52%{opacity:.1;transform:translate(-50%,-50%) scale(.75)}
-  68%{opacity:.95;transform:translate(-50%,-50%) scale(1.05);--c:#ff5a2a}
-  84%{opacity:.9;transform:translate(-50%,-50%) scale(1.02);--c:#38f2b8}
+@media(max-width:640px){
+  .gk section{padding:1.75rem 0 5.2rem}
+  .gk .wrap{padding-inline:16px}
+  .gk .float-left-events{left:16px;bottom:18px;font-size:1.25rem;padding:.35rem .65rem;border-radius:999px;
+    background:rgba(20,17,15,.88);border:1px solid var(--line);backdrop-filter:blur(6px)}
+  .gk .float-right-call{right:16px;bottom:16px;width:44px;height:44px}
+  .gk .plate{top:-14px;right:12px;padding:.4rem .78rem;gap:.4rem}
+  .gk .plate-star{font-size:.62rem}
+  .gk .plate-text{font-size:.58rem;letter-spacing:.14em}
+  .gk .ev{grid-template-columns:58px 1fr;gap:.85rem;padding:1.65rem .95rem 1rem;margin-top:.65rem}
+  .gk .ev:hover{transform:none}
+  .gk .date{padding:.45rem 0}
+  .gk .date b{font-size:1.65rem}
+  .gk .ev h3{font-size:1.2rem;gap:.45rem .5rem}
+  .gk .meta{font-size:.8rem;margin-top:.35rem}
+  .gk .count{grid-column:1/-1;text-align:left;display:flex;gap:.5rem;align-items:baseline;padding-top:.45rem;border-top:1px solid rgba(217,162,27,.14)}
+  .gk .count b{font-size:1.45rem}
+  .gk .mb{padding:1.15rem}
+  .gk .mh{padding:1.15rem 1.2rem .9rem}
+  .gk .mh h2{font-size:1.45rem}
+  .gk .facts{grid-template-columns:1fr;gap:.15rem;margin:.8rem 0}
+  .gk .facts dd{margin-bottom:.55rem}
+  .gk .acts{flex-direction:column;gap:.55rem;margin-top:1.1rem}
+  .gk .acts .btn{width:100%;flex:none}
+  .gk footer{padding:2rem 0 5.5rem}
 }
 
-.gk .float-left-events{position:fixed;left:1rem;bottom:1.15rem;z-index:45;display:inline-flex;align-items:center;gap:.45rem;
-  padding:.62rem 1rem;border-radius:999px;border:1px solid var(--gold);background:rgba(20,17,15,.92);color:var(--cream);
-  font:700 .78rem/1 var(--body);letter-spacing:.12em;text-transform:uppercase;cursor:pointer;
-  box-shadow:0 10px 26px rgba(0,0,0,.48);backdrop-filter:blur(8px);transition:transform .2s,opacity .2s,background .2s,color .2s}
-.gk .float-left-events:hover{background:var(--gold);color:var(--char);transform:translateY(-2px)}
-.gk .float-left-events.hide{opacity:0;pointer-events:none;transform:translateY(10px)}
-.gk .float-left-events .chev{display:inline-block;animation:gk-bob 1.5s ease-in-out infinite}
-@keyframes gk-bob{0%,100%{transform:translateY(0)}50%{transform:translateY(3px)}}
-
-.gk .float-right-call{position:fixed;right:1rem;bottom:1.15rem;z-index:45;width:50px;height:50px;border-radius:50%;
-  border:1px solid var(--gold);background:var(--gold);color:var(--char);display:grid;place-items:center;cursor:pointer;
-  box-shadow:0 12px 28px rgba(0,0,0,.52);transition:transform .2s,background .2s,color .2s}
-.gk .float-right-call:hover{transform:translateY(-2px) scale(1.04);background:#e8b32b}
-
-.gk section{padding:4.2rem 0;border-top:1px solid var(--line)}
-.gk h3.group{font-family:var(--display);font-weight:400;font-size:1.55rem;margin:2.2rem 0 .8rem;color:var(--gold)}
-.gk .ev{display:grid;grid-template-columns:78px 1fr auto;gap:1.2rem;align-items:center;padding:1.15rem 0;border-bottom:1px solid var(--line)}
-.gk .ev:last-child{border-bottom:0}.gk .ev.done{opacity:.58}
-.gk .date{border:1px solid var(--line);border-radius:var(--r);padding:.55rem .25rem;text-align:center;background:var(--char2)}
-.gk .date b{display:block;font-size:1.45rem;line-height:1;color:var(--gold)}.gk .date span{font-size:.72rem;letter-spacing:.14em;text-transform:uppercase;opacity:.75}
-.gk .ev h3{margin:0 0 .2rem;font-size:1.18rem;display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
-.gk .chip{font-size:.68rem;letter-spacing:.12em;text-transform:uppercase;padding:.18rem .5rem;border-radius:2px;background:var(--teal);color:var(--cream)}
-.gk .chip.done{background:rgba(243,230,200,.14)}
-.gk .stamp{display:inline-flex;align-items:center;padding:.14rem .48rem;border-radius:999px;border:1px solid rgba(217,162,27,.45);
-  background:rgba(217,162,27,.12);color:var(--gold);font-size:.68rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
-.gk .badge-line{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-bottom:.25rem}
-.gk .badge-line .eyebrow{margin:0}
-.gk .det{background:none;border:0;padding:0;color:var(--gold);font:inherit;font-size:.86rem;cursor:pointer;text-decoration:underline;text-underline-offset:3px}
-.gk .meta{margin:0;color:rgba(243,230,200,.72);font-size:.92rem}
-.gk .count{text-align:right;min-width:86px}.gk .count b{display:block;font-size:1.5rem;line-height:1.1;color:var(--cream)}.gk .count span{font-size:.75rem;opacity:.65}
-
-.gk .btn{font:500 .9rem/1 var(--body);padding:.8rem 1.3rem;border-radius:var(--r);border:1px solid var(--line);background:transparent;color:var(--cream);cursor:pointer;transition:.18s}
-.gk .btn:hover:not(:disabled){border-color:var(--gold);color:var(--gold)}.gk .btn:disabled{opacity:.45;cursor:not-allowed}
-.gk .btn.solid{background:var(--gold);border-color:var(--gold);color:var(--char);font-weight:700}.gk .btn.solid:hover:not(:disabled){background:#e8b32b}
-.gk .btn.small{padding:.5rem .85rem;font-size:.82rem}.gk .btn.quiet{border-color:transparent;opacity:.7;padding-left:0;padding-right:0}
-
-.gk footer{border-top:1px solid var(--line);padding:2.4rem 0;text-align:center;color:rgba(243,230,200,.65);font-size:.88rem}
-.gk .brand{font-family:var(--display);font-size:1.5rem;color:var(--gold);text-decoration:none;display:inline-block;margin-bottom:.35rem}
-
-.gk .ov{position:fixed;inset:0;background:rgba(0,0,0,.74);display:grid;place-items:center;padding:1rem;z-index:60;animation:gk-fi .16s ease-out}
-@keyframes gk-fi{from{opacity:0}}
-.gk .dlg{width:100%;max-width:460px;background:var(--char2);border:1px solid var(--gold);border-radius:6px;overflow:hidden;box-shadow:0 24px 70px rgba(0,0,0,.75);animation:gk-up .2s ease-out}
-@keyframes gk-up{from{transform:translateY(10px);opacity:0}}
-.gk .mh{display:flex;align-items:flex-start;justify-content:space-between;gap:1rem;padding:1.25rem 1.4rem;background:var(--maroon);border-bottom:1px solid var(--line)}
-.gk .mh h2{font-size:1.55rem}.gk .x{background:none;border:0;color:var(--cream);font-size:1.5rem;line-height:1;cursor:pointer;opacity:.75;padding:0 .2rem}.gk .x:hover{opacity:1}
-.gk .mb{padding:1.4rem}
-.gk .facts{display:grid;grid-template-columns:auto 1fr;gap:.45rem 1rem;margin:0 0 1.2rem;font-size:.94rem}
-.gk .facts dt{opacity:.65}.gk .facts dd{margin:0}
-.gk .acts{display:flex;gap:.7rem;flex-wrap:wrap;margin-top:1.15rem}
-.gk .dir-box{display:flex;align-items:center;gap:.55rem;flex-wrap:wrap;margin-top:.85rem;padding:.7rem .8rem;border:1px solid var(--line);border-radius:var(--r);background:rgba(20,17,15,.65)}
-.gk .dir-label{font-size:.78rem;letter-spacing:.08em;text-transform:uppercase;color:var(--gold);font-weight:700;margin-right:.15rem}
-.gk label{display:block;font-size:.82rem;letter-spacing:.06em;text-transform:uppercase;color:rgba(243,230,200,.8);margin-bottom:.35rem}
-.gk input[type=text],.gk input[type=email]{width:100%;padding:.72rem .85rem;border-radius:var(--r);border:1px solid var(--line);background:var(--char);color:var(--cream);font:1rem/1.2 var(--body)}
-.gk input:focus{outline:none;border-color:var(--gold)}
-.gk .fe{color:#ff8a70;font-size:.82rem;min-height:1.1em;margin:.28rem 0 .85rem}
-.gk .chk{display:flex;gap:.55rem;align-items:flex-start;text-transform:none;letter-spacing:0;font-size:.88rem;color:var(--cream);cursor:pointer}.gk .chk input{width:auto;margin-top:.2rem;accent-color:var(--gold)}
-.gk .alert{background:rgba(122,26,20,.45);border:1px solid #e06c53;color:#ffd4ca;padding:.7rem .85rem;border-radius:var(--r);font-size:.88rem;margin-top:.9rem}
-.gk .info{color:var(--gold);font-size:.86rem;margin:.6rem 0 0;text-align:center}
-.gk .ok{text-align:center;padding:.4rem 0}.gk .ok .acts{justify-content:center}
-.gk .tick{width:50px;height:50px;border-radius:50%;margin:0 auto .8rem;display:grid;place-items:center;font-size:1.5rem;background:rgba(15,74,74,.5);border:1px solid #35a69b;color:#7ef2e6}
-.gk .kv{text-align:left;background:var(--char);border:1px solid var(--line);border-radius:var(--r);padding:.8rem 1rem;margin:1rem 0;font-size:.9rem;line-height:1.7}.gk .kv b{color:var(--gold)}
-
-.gk .call-dlg{max-width:360px}
+.gk .ov{position:fixed;inset:0;z-index:50;display:grid;place-items:center;padding:1rem;background:rgba(8,6,5,.8);backdrop-filter:blur(3px)}
+.gk .dlg{border:1px solid var(--gold);border-radius:var(--r);background:var(--char);width:min(560px,100%);max-height:92vh;overflow:auto;box-shadow:0 30px 80px #000;animation:gkpop .3s ease}
+.gk .call-dlg{width:min(400px,100%)}
 .gk .call-body{text-align:center}
-.gk .call-num{margin:0;font-size:1.45rem;font-weight:700;color:var(--gold);letter-spacing:.03em}
-.gk .call-sub{margin:.3rem 0 1.1rem;font-size:.88rem;opacity:.75}
-.gk .call-body .acts{justify-content:center;margin-top:0}
-
-@media(max-width:600px){
-  .gk .ev{grid-template-columns:62px 1fr;gap:.4rem .9rem}.gk .count{grid-column:1/-1;text-align:left;display:flex;align-items:baseline;gap:.45rem;padding-top:.2rem}.gk .count b{font-size:1.1rem}
-  .gk .float-left-events{left:.75rem;bottom:.9rem;padding:.58rem .88rem;font-size:.74rem}
-  .gk .float-right-call{right:.75rem;bottom:.9rem;width:46px;height:46px}
-}
+.gk .call-num{font:400 1.8rem var(--display);color:var(--gold);margin:.2rem 0 .4rem}
+.gk .call-sub{font-size:.88rem;opacity:.75}
+@keyframes gkpop{from{opacity:0;transform:translateY(14px) scale(.98)}}
+.gk .mh{display:flex;justify-content:space-between;gap:1rem;padding:1.4rem 1.5rem 1rem;background:linear-gradient(135deg,var(--maroon),#4a0f0c);border-bottom:3px solid var(--gold)}
+.gk .mh h2{font-size:1.7rem;margin:0}
+.gk .x{background:none;border:1px solid var(--cream);color:var(--cream);width:36px;height:36px;border-radius:50%;font-size:1.2rem;cursor:pointer;flex:none}.gk .x:hover{background:var(--cream);color:var(--char)}
+.gk .mb{padding:1.5rem}
+.gk .facts{display:grid;grid-template-columns:auto 1fr;gap:.35rem 1rem;font-size:.92rem;margin:1rem 0}
+.gk .facts dt{color:var(--gold);font-weight:700;letter-spacing:.1em;font-size:.72rem;text-transform:uppercase;padding-top:.2rem}.gk .facts dd{margin:0}
+.gk .acts{display:flex;gap:.7rem;flex-wrap:wrap;margin-top:1.4rem}.gk .acts .btn{flex:1}
+.gk label{display:block;font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:var(--gold);font-weight:700;margin:1rem 0 .35rem}
+.gk input[type=text],.gk input[type=email]{width:100%;padding:.8rem .9rem;background:var(--char2);border:1px solid var(--line);color:var(--cream);font:inherit;border-radius:var(--r)}
+.gk input:focus{border-color:var(--gold);outline:none}
+.gk .fe{color:#ff8a70;font-size:.8rem;min-height:1.1em;margin-top:.3rem}
+.gk .alert{background:rgba(122,26,20,.5);border:1px solid #c0392b;padding:.7rem .9rem;border-radius:var(--r);font-size:.88rem;margin-top:1rem}
+.gk .info{color:var(--gold);font-size:.88rem;text-align:center;margin-top:.6rem}
+.gk .chk{display:flex;gap:.7rem;align-items:flex-start;margin-top:1.1rem;font-size:.9rem;cursor:pointer;text-transform:none;letter-spacing:0;color:var(--cream);font-weight:400}
+.gk .chk input{accent-color:var(--gold);width:18px;height:18px;margin-top:.15rem}
+.gk .ok{text-align:center}.gk .ok .tick{font:400 3.2rem var(--display);color:var(--gold)}.gk .ok h3{font:400 1.5rem var(--display)}
+.gk .kv{background:var(--char2);border:1px solid var(--line);padding:.9rem 1rem;border-radius:var(--r);text-align:left;margin:1.2rem 0;font-size:.9rem;word-break:break-all}.gk .kv b{color:var(--gold)}
+.gk footer{border-top:1px solid var(--line);padding:2.5rem 0;text-align:center;font-size:.85rem;opacity:.85}
+.gk footer .brand{display:block;margin-bottom:.5rem}
+@media(prefers-reduced-motion:reduce){.gk *{animation:none!important;transition:none!important}.gk .bulb{--c:#ffb52e}}
 `;
